@@ -1,30 +1,28 @@
 import type { FileNode } from "../../parser/types.ts";
 
-// A category is the role the adapter gave a file. No role is its own category,
-// shown as such — never filled in from the path or the extension.
+// A category is a file's extension, exactly as the parser recorded it.
+// The main source kinds get a hue; anything else is listed and counted but
+// stays grey, so a colour always points at one of a handful of known kinds.
 
-export const UNLABELLED = "unlabelled";
-const KIND_COLOURS = ["var(--kind-1)", "var(--kind-2)", "var(--kind-3)", "var(--kind-4)", "var(--kind-5)"];
+const KIND_COLOURS: Readonly<Record<string, string>> = {
+  ".ts": "var(--kind-1)",
+  ".tsx": "var(--kind-3)",
+  ".js": "var(--kind-5)",
+  ".jsx": "var(--kind-2)",
+};
 const NO_KIND = "var(--kind-none)";
 
 export type Category = { name: string; count: number; colour: string };
 
+/** Most files first; ties by name, so the order never shifts between loads. */
 export function categoriesOf(files: readonly FileNode[]): Category[] {
-  const counts = new Map<string | null, number>();
-  for (const file of files) counts.set(file.role, (counts.get(file.role) ?? 0) + 1);
-  const roles = [...counts.keys()].filter((role): role is string => role !== null).sort();
-  const categories = roles.map((role, index) => ({
-    name: role,
-    count: counts.get(role) ?? 0,
-    // Past a handful, hues stop being told apart; reusing one would claim two
-    // kinds are the same, so the rest go without.
-    colour: KIND_COLOURS[index] ?? NO_KIND,
-  }));
-  const unlabelled = counts.get(null);
-  if (unlabelled) categories.push({ name: UNLABELLED, count: unlabelled, colour: NO_KIND });
-  return categories;
+  const counts = new Map<string, number>();
+  for (const file of files) counts.set(file.extension, (counts.get(file.extension) ?? 0) + 1);
+  return [...counts.entries()]
+    .sort(([a, countA], [b, countB]) => countB - countA || (a < b ? -1 : a > b ? 1 : 0))
+    .map(([name, count]) => ({ name, count, colour: colourOf(name) }));
 }
 
-export function colourOf(role: string | null, categories: readonly Category[]): string {
-  return categories.find((category) => category.name === (role ?? UNLABELLED))?.colour ?? NO_KIND;
+export function colourOf(extension: string): string {
+  return KIND_COLOURS[extension] ?? NO_KIND;
 }

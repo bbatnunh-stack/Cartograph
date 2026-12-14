@@ -8,8 +8,9 @@ import {
   useReactFlow,
   type Edge as FlowEdge,
 } from "@xyflow/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fold } from "../../graph/fold.ts";
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { fold, type Folding } from "../../graph/fold.ts";
+import { neighboursOf } from "../../graph/neighbours.ts";
 import {
   anchorKey,
   buildView,
@@ -21,39 +22,71 @@ import type { Edge, FileNode } from "../../parser/types.ts";
 import { categoriesOf, colourOf, type Category } from "./categories.ts";
 import { layoutView, type Rect } from "./layout.ts";
 import { edgeTypes } from "./edges.tsx";
-import { MapActionsContext, innerTarget, nodeTypes, type MapActions, type MapNode } from "./nodes.tsx";
+import { DetailPane, type RepositoryFacts, type Tab } from "./detail-pane.tsx";
+import {
+  MapActionsContext,
+  MapHoverContext,
+  innerTarget,
+  nodeTypes,
+  type MapActions,
+  type MapHover,
+  type MapNode,
+} from "./nodes.tsx";
 
-type Props = { name: string; files: FileNode[]; edges: Edge[] };
+type Props = { repository: RepositoryFacts; files: FileNode[]; edges: Edge[] };
 
 // The shell: rail, map, detail pane. Settled here; later phases fill the
-// columns, they don't move them.
-export function MapExplorer({ name, files, edges }: Props) {
+// columns, they don't move them. Selection and hover live here because the map
+// and the pane both read and set them.
+export function MapExplorer({ repository, files, edges }: Props) {
   const categories = useMemo(() => categoriesOf(files), [files]);
+  const folding = useMemo(() => fold(files), [files]);
+  const neighbours = useMemo(() => neighboursOf(files, edges), [files, edges]);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [hovered, setHovered] = useState<Selection | null>(null);
+  // Held above the pane's content so it outlives every change of selection.
+  const [tab, setTab] = useState<Tab>("structure");
   return (
     <div className="grid h-full min-h-0 grid-cols-[180px_minmax(0,1fr)_280px] text-xs">
-      <CategoryRail name={name} total={files.length} categories={categories} />
+      <CategoryRail total={files.length} categories={categories} />
       <main className="relative min-h-0 min-w-0">
         <ReactFlowProvider>
-          <MapCanvas files={files} edges={edges} categories={categories} />
+          <MapCanvas
+            files={files}
+            edges={edges}
+            folding={folding}
+            selection={selection}
+            setSelection={setSelection}
+            hovered={hovered}
+            setHovered={setHovered}
+          />
         </ReactFlowProvider>
       </main>
-      <aside className="min-h-0 border-l border-border" aria-label="Details" />
+      <DetailPane
+        repository={repository}
+        files={files}
+        folding={folding}
+        neighbours={neighbours}
+        selection={selection}
+        select={setSelection}
+        hovered={hovered}
+        hover={setHovered}
+        tab={tab}
+        setTab={setTab}
+      />
     </div>
   );
 }
 
-function CategoryRail({ name, total, categories }: { name: string; total: number; categories: Category[] }) {
+function CategoryRail({ total, categories }: { total: number; categories: Category[] }) {
   return (
     <nav className="flex min-h-0 flex-col gap-2 overflow-y-auto border-r border-border p-2" aria-label="File categories">
-      <div className="flex items-baseline justify-between">
-        <span className="truncate font-mono font-semibold">{name}</span>
-        <span className="text-text-muted">{total} files</span>
-      </div>
+      <div className="text-[10px] text-text-muted">Categories · {total} files</div>
       <ul className="flex flex-col">
         {categories.map((category) => (
           <li key={category.name} className="flex h-5 items-center gap-1.5">
             <span className="size-2 shrink-0 rounded-[1px]" style={{ background: category.colour }} />
-            <span className="min-w-0 flex-1 truncate">{category.name}</span>
+            <span className="min-w-0 flex-1 truncate font-mono">{category.name}</span>
             <span className="font-mono text-text-muted">{category.count}</span>
           </li>
         ))}
@@ -68,10 +101,18 @@ const FIT_MARGIN = 24;
 /** A refit waiting for the layout that follows an open or close. */
 type PendingRefit = { groupId: string; before: Rect };
 
-function MapCanvas({ files, edges, categories }: { files: FileNode[]; edges: Edge[]; categories: Category[] }) {
-  const folding = useMemo(() => fold(files), [files]);
+type CanvasProps = {
+  files: FileNode[];
+  edges: Edge[];
+  folding: Folding;
+  selection: Selection | null;
+  setSelection: Dispatch<SetStateAction<Selection | null>>;
+  hovered: Selection | null;
+  setHovered: (target: Selection | null) => void;
+};
+
+function MapCanvas({ files, edges, folding, selection, setSelection, hovered, setHovered }: CanvasProps) {
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
-  const [selection, setSelection] = useState<Selection | null>(null);
   const [pendingRefit, setPendingRefit] = useState<PendingRefit | null>(null);
 
   const view = useMemo(() => buildView(files, edges, folding, open), [files, edges, folding, open]);
@@ -99,12 +140,15 @@ function MapCanvas({ files, edges, categories }: { files: FileNode[]; edges: Edg
   const actions = useMemo<MapActions>(
     () => ({
       open(groupId) {
+        // The box under the pointer is replaced, so it never sees the pointer leave.
+        setHovered(null);
         const before = layout.rects.get(groupId);
         if (before) setPendingRefit({ groupId, before });
         setOpen((current) => new Set(current).add(groupId));
         setSelection({ kind: "group", id: groupId });
       },
       close(groupId) {
+        setHovered(null);
         const before = layout.rects.get(groupId);
         if (before) setPendingRefit({ groupId, before });
         setOpen((current) => {
@@ -123,10 +167,20 @@ function MapCanvas({ files, edges, categories }: { files: FileNode[]; edges: Edg
         setSelection({ kind: "file", path });
       },
     }),
-    [layout, folding],
+    [layout, folding, setSelection, setHovered],
   );
 
-  const roleColour = useCallback((role: string | null) => colourOf(role, categories), [categories]);
+  // Whatever is hovered, here or in the pane, lights the box or row that stands for it.
+  const hover = useMemo<MapHover>(() => {
+    let anchor: string | null = null;
+    if (hovered?.kind === "file") {
+      const found = view.anchorOf.get(hovered.path);
+      anchor = found ? anchorKey(found) : null;
+    } else if (hovered?.kind === "group") {
+      anchor = anchorKey({ group: hovered.id, handle: "node" });
+    }
+    return { anchor, hover: setHovered };
+  }, [hovered, view, setHovered]);
 
   const nodes = useMemo<MapNode[]>(
     () =>
@@ -145,7 +199,10 @@ function MapCanvas({ files, edges, categories }: { files: FileNode[]; edges: Edg
           // buttons, so they have to reach them.
           style: { pointerEvents: "all" as const },
         };
-        const selected = selection?.kind === "group" && selection.id === group.id;
+        // A file chosen from the pane may sit inside a folded box; the box stands for it.
+        const selected =
+          (selection?.kind === "group" && selection.id === group.id) ||
+          (selection?.kind === "file" && !group.open && folding.groupOf.get(selection.path) === group.id);
         if (!group.open) {
           const dimmed = lit !== null && !lit.anchors.has(anchorKey({ group: group.id, handle: "node" }));
           return { ...base, type: "folder", data: { group, selected, dimmed } };
@@ -167,11 +224,11 @@ function MapCanvas({ files, edges, categories }: { files: FileNode[]; edges: Edg
             headerDimmed: litHandles !== null && litHandles.size === 0,
             lit: litHandles,
             selectedPath: selection?.kind === "file" ? selection.path : null,
-            colourOf: roleColour,
+            colourOf,
           },
         };
       }),
-    [view, layout, lit, selection, roleColour],
+    [view, layout, lit, selection, folding],
   );
 
   const flowEdges = useMemo<FlowEdge[]>(
@@ -191,7 +248,8 @@ function MapCanvas({ files, edges, categories }: { files: FileNode[]; edges: Edg
           focusable: false,
           style: { stroke: colour, strokeWidth: direction ? 1.75 : 1.25, opacity: dimmed ? 0.12 : 1 },
           markerEnd: { type: MarkerType.ArrowClosed, color: colour, width: 12, height: 12 },
-          zIndex: direction ? 1 : 0,
+          // Always beneath the boxes: a line never covers a file name, the panel hides it.
+          zIndex: 0,
         };
       }),
     [view, lit],
@@ -200,6 +258,7 @@ function MapCanvas({ files, edges, categories }: { files: FileNode[]; edges: Edg
   return (
     <div ref={container} className="absolute inset-0">
       <MapActionsContext value={actions}>
+        <MapHoverContext value={hover}>
         <ReactFlow<MapNode, FlowEdge>
           nodes={nodes}
           edges={flowEdges}
@@ -216,6 +275,7 @@ function MapCanvas({ files, edges, categories }: { files: FileNode[]; edges: Edg
           maxZoom={2}
           style={{ background: "transparent" }}
         />
+        </MapHoverContext>
       </MapActionsContext>
     </div>
   );

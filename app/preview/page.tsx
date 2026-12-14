@@ -15,7 +15,15 @@ export default function PreviewPage() {
   const result = readParseResult(PREVIEW_FILE);
   return (
     <div className="h-screen">
-      <MapExplorer name={basename(result.root.replaceAll("\\", "/"))} files={result.files} edges={result.edges} />
+      <MapExplorer
+        repository={{
+          name: basename(result.root.replaceAll("\\", "/")),
+          framework: result.adapter,
+          imports: { total: result.coverage.imports.total, internal: result.coverage.imports.internal },
+        }}
+        files={result.files}
+        edges={result.edges}
+      />
     </div>
   );
 }

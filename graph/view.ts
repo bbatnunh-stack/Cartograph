@@ -19,6 +19,7 @@ export type RowView = {
   path: RepoPath;
   /** Path inside the panel's folder, shortened to what's unique within the panel. */
   label: string;
+  extension: string;
   role: string | null;
   fanIn: number;
   fanOut: number;
@@ -103,6 +104,7 @@ export function buildView(
       return {
         path,
         label: rowLabels.get(relativeTo(group.id, path)) ?? path,
+        extension: file?.extension ?? "",
         role: file?.role ?? null,
         fanIn: file?.fanIn ?? 0,
         fanOut: file?.fanOut ?? 0,
