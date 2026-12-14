@@ -7,14 +7,22 @@ export function shortestUniqueLabels(paths: readonly string[]): Map<string, stri
   const segmentsOf = new Map(paths.map((path) => [path, path.split("/")]));
   const tail = (path: string, count: number) => (segmentsOf.get(path) ?? []).slice(-count).join("/");
 
+  // One count of every suffix per length, instead of comparing every pair of paths.
+  // A path shorter than the length contributes itself whole, as it would to a pairwise compare.
   const labels = new Map<string, string>();
-  for (const path of paths) {
-    const segments = segmentsOf.get(path) ?? [];
-    let count = 1;
-    while (count < segments.length && paths.some((other) => other !== path && tail(other, count) === tail(path, count))) {
-      count++;
+  let pending = [...new Set(paths)];
+  for (let count = 1; pending.length > 0; count++) {
+    const frequency = new Map<string, number>();
+    for (const path of segmentsOf.keys()) {
+      const suffix = tail(path, count);
+      frequency.set(suffix, (frequency.get(suffix) ?? 0) + 1);
     }
-    labels.set(path, tail(path, count));
+    pending = pending.filter((path) => {
+      const suffix = tail(path, count);
+      if (count < (segmentsOf.get(path)?.length ?? 0) && (frequency.get(suffix) ?? 0) > 1) return true;
+      labels.set(path, suffix);
+      return false;
+    });
   }
   return labels;
 }

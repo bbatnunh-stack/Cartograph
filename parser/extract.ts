@@ -34,11 +34,13 @@ export function extractImportSites(sourceFile: SourceFile): ImportSite[] {
   for (const declaration of sourceFile.getExportDeclarations()) {
     const specifier = declaration.getModuleSpecifier();
     if (!specifier) continue; // `export { a }` re-exports nothing from another file.
+    const named = declaration.getNamedExports();
+    const onlyTypeNames = named.length > 0 && named.every((exported) => exported.isTypeOnly());
     sites.push({
       specifier: declaration.getModuleSpecifierValue() ?? null,
       text: specifier.getText(),
       kind: "re-export",
-      typeOnly: declaration.isTypeOnly(),
+      typeOnly: declaration.isTypeOnly() || onlyTypeNames,
       line: declaration.getStartLineNumber(),
     });
   }

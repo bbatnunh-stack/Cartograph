@@ -98,7 +98,8 @@ export function buildView(
 
     const isOpen = open.has(group.id);
     const shown = isOpen ? group.files.slice(0, MAX_ROWS) : [];
-    const rowLabels = shortestUniqueLabels(group.files.map((path) => relativeTo(group.id, path)));
+    // Unique among the rows on screen; files behind "more" aren't shown, so they don't lengthen anything.
+    const rowLabels = shortestUniqueLabels(shown.map((path) => relativeTo(group.id, path)));
     const rows: RowView[] = shown.map((path) => {
       const file = fileByPath.get(path);
       return {
@@ -155,7 +156,7 @@ export type Highlight = {
   /** Anchors kept at full strength. */
   anchors: ReadonlySet<string>;
   /** Lines kept at full strength, and which way they run relative to the selection. */
-  edges: ReadonlyMap<string, "in" | "out">;
+  edges: ReadonlyMap<string, "in" | "out" | "inside">;
 };
 
 /** The selection, its edges, and whatever those edges reach. Everything else dims. */
@@ -172,7 +173,7 @@ export function highlight(
   );
 
   const anchors = new Set<string>();
-  const lines = new Map<string, "in" | "out">();
+  const lines = new Map<string, "in" | "out" | "inside">();
   const keep = (path: RepoPath) => {
     const anchor = view.anchorOf.get(path);
     if (anchor) anchors.add(anchorKey(anchor));
@@ -189,9 +190,11 @@ export function highlight(
     const to = view.anchorOf.get(target);
     if (!from || !to) continue;
     const id = `${anchorKey(from)}\u0001${anchorKey(to)}`;
-    // An edge between two selected files is inside the selection, not a direction out of it.
+    // An edge between two selected files is inside the selection: kept, but not a
+    // direction out of it. A line that also carries a crossing edge shows the direction.
     if (out && !into) lines.set(id, "out");
     else if (into && !out) lines.set(id, "in");
+    else if (!lines.has(id)) lines.set(id, "inside");
   }
   return { anchors, edges: lines };
 }

@@ -25,7 +25,11 @@ export type WalkedFile = {
 export type WalkResult = {
   files: WalkedFile[];
   excludedDirectories: { path: RepoPath; reason: string }[];
-  /** package.json "name" → directory, for packages that live inside the repository. */
+  /**
+   * package.json "name" → directory, for the root package and the workspace
+   * members it declares. Any other manifest (an example, a fixture) is not linked
+   * by a package manager, so its name must not capture imports of a real package.
+   */
   workspacePackages: Map<string, string>;
 };
 
@@ -40,6 +44,7 @@ export function isSourceFile(name: string): boolean {
 export function walkRepository(root: string, adapterIgnored: readonly string[]): WalkResult {
   const result: WalkResult = { files: [], excludedDirectories: [], workspacePackages: new Map() };
   const adapterSet = new Set(adapterIgnored);
+  const manifests: { name: string; directory: string }[] = [];
 
   const visit = (directory: string) => {
     let entries: Dirent[];
@@ -73,7 +78,7 @@ export function walkRepository(root: string, adapterIgnored: readonly string[]):
 
       if (entry.name === "package.json" && entry.isFile()) {
         const name = readPackageName(absolutePath);
-        if (name) result.workspacePackages.set(name, directory);
+        if (name) manifests.push({ name, directory });
       }
 
       // A symlinked directory isn't followed: it would either loop or pull in
@@ -94,7 +99,95 @@ export function walkRepository(root: string, adapterIgnored: readonly string[]):
   };
 
   visit(root);
+
+  const members = workspacePatterns(root);
+  for (const { name, directory } of manifests) {
+    const relative = toRepoPath(root, directory);
+    if (relative === "" || isMember(relative, members)) result.workspacePackages.set(name, directory);
+  }
   return result;
+}
+
+type Patterns = { include: RegExp[]; exclude: RegExp[] };
+
+function isMember(directory: RepoPath, { include, exclude }: Patterns): boolean {
+  return include.some((pattern) => pattern.test(directory)) && !exclude.some((pattern) => pattern.test(directory));
+}
+
+/** Member globs from package.json "workspaces" and pnpm-workspace.yaml "packages". */
+function workspacePatterns(root: string): Patterns {
+  const globs: string[] = [];
+  const manifest = readJson(path.join(root, "package.json"));
+  if (typeof manifest === "object" && manifest !== null && "workspaces" in manifest) {
+    const { workspaces } = manifest;
+    const list =
+      typeof workspaces === "object" && workspaces !== null && "packages" in workspaces ? workspaces.packages : workspaces;
+    if (Array.isArray(list)) globs.push(...list.filter((entry): entry is string => typeof entry === "string"));
+  }
+  globs.push(...pnpmPackages(root));
+
+  const patterns: Patterns = { include: [], exclude: [] };
+  for (const glob of globs) {
+    const negated = glob.startsWith("!");
+    const clean = glob.replace(/^!/, "").replace(/^\.\//, "").replace(/\/+$/, "");
+    (negated ? patterns.exclude : patterns.include).push(globToRegExp(clean));
+  }
+  return patterns;
+}
+
+/**
+ * The "packages" list of pnpm-workspace.yaml, block or flow style. There is no
+ * YAML parser in the project; this reads only that one key, which is all pnpm
+ * puts membership in.
+ */
+function pnpmPackages(root: string): string[] {
+  let text: string;
+  try {
+    text = readFileSync(path.join(root, "pnpm-workspace.yaml"), "utf8");
+  } catch {
+    return [];
+  }
+  const unquote = (value: string) => value.trim().replace(/^(['"])(.*)\1$/, "$2");
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^packages\s*:/.test(line));
+  if (start === -1) return [];
+  const inline = lines[start]?.replace(/^packages\s*:/, "").trim() ?? "";
+  if (inline.startsWith("[")) {
+    return inline.replace(/^\[|\]$/g, "").split(",").map(unquote).filter(Boolean);
+  }
+  const packages: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (/^\s*(#.*)?$/.test(line)) continue;
+    const item = line.match(/^\s+-\s*(.+?)\s*(#.*)?$/);
+    if (!item?.[1]) break;
+    packages.push(unquote(item[1]));
+  }
+  return packages;
+}
+
+/** `*` is one path segment, `**` any number of them. */
+function globToRegExp(glob: string): RegExp {
+  let source = "";
+  for (let index = 0; index < glob.length; index++) {
+    const character = glob[index] ?? "";
+    if (character === "*" && glob[index + 1] === "*") {
+      source += ".*";
+      index++;
+    } else if (character === "*") {
+      source += "[^/]*";
+    } else {
+      source += character.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`^${source}$`);
+}
+
+function readJson(file: string): unknown {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
 }
 
 function pointsAtDirectory(absolutePath: string): boolean {

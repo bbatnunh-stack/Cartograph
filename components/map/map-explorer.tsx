@@ -235,8 +235,10 @@ function MapCanvas({ files, edges, folding, selection, setSelection, hovered, se
     () =>
       view.edges.map((edge) => {
         const direction = lit?.edges.get(edge.id);
+        // "inside" runs between two selected files: kept at full strength, but it has no direction to colour.
         const colour = direction === "in" ? "var(--incoming)" : direction === "out" ? "var(--outgoing)" : "var(--edge)";
         const dimmed = lit !== null && direction === undefined;
+        const directed = direction === "in" || direction === "out";
         return {
           id: edge.id,
           source: edge.source.group,
@@ -246,7 +248,7 @@ function MapCanvas({ files, edges, folding, selection, setSelection, hovered, se
           type: edge.inner ? "inner" : "default",
           selectable: false,
           focusable: false,
-          style: { stroke: colour, strokeWidth: direction ? 1.75 : 1.25, opacity: dimmed ? 0.12 : 1 },
+          style: { stroke: colour, strokeWidth: directed ? 1.75 : 1.25, opacity: dimmed ? 0.12 : 1 },
           markerEnd: { type: MarkerType.ArrowClosed, color: colour, width: 12, height: 12 },
           // Always beneath the boxes: a line never covers a file name, the panel hides it.
           zIndex: 0,
@@ -294,6 +296,8 @@ function refit(
   height: number,
 ): { x: number; y: number; zoom: number } {
   const fitZoom = Math.min((width - 2 * FIT_MARGIN) / after.width, (height - 2 * FIT_MARGIN) / after.height);
+  // A canvas too small to hold the margins has no zoom that fits; leave the view alone.
+  if (!(fitZoom > 0)) return current;
   const zoom = Math.min(current.zoom, fitZoom);
 
   // Keep the box's top-left corner on the screen point it had before.

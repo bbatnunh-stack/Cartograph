@@ -237,7 +237,10 @@ export function createResolver(input: ResolverInput) {
       // locations are tried.
       const extension = path.extname(specifier);
       if (extension && !SOURCE_EXTENSIONS.includes(extension)) {
-        const base = options.baseUrl ?? configDirectory;
+        // Without baseUrl, paths resolve from the config that declared them, which
+        // may be one this config extends. TypeScript records that as pathsBasePath.
+        const declaredAt = options["pathsBasePath"];
+        const base = options.baseUrl ?? (typeof declaredAt === "string" ? declaredAt : configDirectory);
         const target = (paths[alias] ?? [])
           .map((replacement) => path.resolve(base, substitute(alias, replacement, specifier)))
           .find((candidate) => existsSync(candidate));
@@ -265,6 +268,16 @@ export function createResolver(input: ResolverInput) {
           detail: `"${firstSegment}" exists under baseUrl but no file matches "${specifier}"`,
         };
       }
+    }
+
+    // A "#" specifier is a package.json "imports" mapping, never a package on the
+    // registry. If TypeScript couldn't follow it, the repository's own mapping failed.
+    if (specifier.startsWith("#")) {
+      return {
+        status: "unresolved",
+        reason: "file-not-found",
+        detail: `no package.json "imports" entry resolves "${specifier}" to an existing file`,
+      };
     }
 
     const name = packageName(specifier);

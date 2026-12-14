@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { Project, ts, type SourceFile } from "ts-morph";
 import { noFrameworkAdapter, type FrameworkAdapter } from "./adapter.ts";
@@ -29,7 +29,10 @@ export function parseRepository(
   directory: string,
   adapter: FrameworkAdapter = noFrameworkAdapter,
 ): ParseResult {
-  const root = path.resolve(directory);
+  // The resolver reports targets by their real path, so the root has to be real
+  // too, or a root reached through a link would make every internal target look
+  // like it sits outside the repository.
+  const root = realpathSync(path.resolve(directory));
   if (!statSync(root).isDirectory()) {
     throw new Error(`${root} is not a directory`);
   }
